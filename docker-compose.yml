@@ -1,0 +1,70 @@
+# Infrastructure: `docker compose up -d rabbitmq redis mailpit`
+# Everything, including the API and 2 workers: `docker compose --profile app up -d --build`
+services:
+  rabbitmq:
+    image: rabbitmq:4-management-alpine
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: courier
+      RABBITMQ_DEFAULT_PASS: courier
+    ports:
+      - "5674:5672"
+      - "15674:15672" # management UI: http://localhost:15674 (courier / courier)
+    volumes:
+      - rabbitmq:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  redis:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6381:6379"
+    volumes:
+      - redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  mailpit: # catches all outgoing email: http://localhost:8025
+    image: axllent/mailpit:latest
+    restart: unless-stopped
+    ports:
+      - "1025:1025"
+      - "8025:8025"
+
+  api:
+    profiles: [app]
+    build: .
+    restart: unless-stopped
+    environment: &app-env
+      RABBITMQ_URL: amqp://courier:courier@rabbitmq:5672
+      REDIS_URL: redis://redis:6379
+      SMTP_URL: smtp://mailpit:1025
+      SIMULATED_FAILURE_RATE: "0.2"
+    ports:
+      - "4100:4100"
+    depends_on: &app-deps
+      rabbitmq: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      mailpit: { condition: service_started }
+
+  worker:
+    profiles: [app]
+    build: .
+    command: ["node", "dist/worker.js"]
+    restart: unless-stopped
+    deploy:
+      replicas: 2
+    environment: *app-env
+    depends_on: *app-deps
+
+volumes:
+  rabbitmq:
+  redis:
